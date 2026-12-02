@@ -919,8 +919,25 @@ static void logf(const char *fmt, ...)
     (void)write(STDOUT_FILENO, buf, (size_t)n);
     if (g_logfd >= 0)
     {
+        /*
+         * fsync on every line is expensive on f2fs, and a stalled
+         * fsync would hang the whole run.  The file write is what
+         * survives a panic, so keep it, but do not sync every line.
+         */
+        struct timespec ts;
+        static long long last_sync;
+        long long now_ms_v;
+
         (void)write(g_logfd, buf, (size_t)n);
-        (void)fsync(g_logfd);
+        if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0)
+            now_ms_v = (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+        else
+            now_ms_v = 0;
+        if (now_ms_v - last_sync > 250)
+        {
+            last_sync = now_ms_v;
+            (void)fsync(g_logfd);
+        }
     }
 }
 
@@ -1004,6 +1021,29 @@ static void log_proc_ids(pid_t pid)
         return;
     p++;
     logf("[+] child %s\n", p);
+}
+
+static void log_proc_read(pid_t pid, const char *name)
+{
+    char path[96], buf[2048];
+    int fd, n;
+
+    snprintf(path, sizeof(path), "/proc/%d/%s", (int)pid, name);
+    fd = open(path, O_RDONLY);
+    if (fd < 0)
+    {
+        logf("[!] %s: open failed\n", path);
+        return;
+    }
+    n = (int)read(fd, buf, sizeof(buf) - 1);
+    close(fd);
+    if (n <= 0)
+    {
+        logf("[!] %s: read failed\n", path);
+        return;
+    }
+    buf[n] = 0;
+    logf("[+] %s: %s", path, buf);
 }
 
 static int wr(const char *p, const char *s)
@@ -3870,7 +3910,7 @@ static int wait_child_main(const char *mode, int samsung)
     rep.magic = CHILD_MAGIC;
     rep.uid = (int)syscall(SYS_getuid);
     rep.euid = (int)syscall(SYS_geteuid);
-    logf("[child] woke uid=%d euid=%d mode=%s sb=0x%x\n", rep.uid, rep.euid,
+    logf("[child] A woke uid=%d euid=%d mode=%s sb=0x%x\n", rep.uid, rep.euid,
          mode, (unsigned)syscall(SYS_prctl, 28, 0, 0, 0, 0));
 
     if (!strcmp(mode, "fake"))
@@ -3967,11 +4007,13 @@ static int wait_child_main(const char *mode, int samsung)
     {
         long sg = syscall(SYS_setresgid, 0, 0, 0);
 
-        logf("[child] setresgid(0)=%ld errno=%d\n", sg, errno);
+        logf("[child] B setresgid(0)=%ld errno=%d\n", sg, errno);
     }
     errno = 0;
     rep.setuid_ret = (int)syscall(SYS_setuid, 0);
     rep.setuid_errno = errno;
+    logf("[child] C setuid(0)=%d errno=%d\n", rep.setuid_ret,
+         rep.setuid_errno);
     {
         uid_t ru = 0, eu = 0, su = 0;
 
@@ -3982,8 +4024,12 @@ static int wait_child_main(const char *mode, int samsung)
     }
     (void)write(4, &rep, sizeof(rep));
     close(4);
-    logf("[child] setuid(0)=%d errno=%d resuid=%d/%d/%d\n",
-         rep.setuid_ret, rep.setuid_errno, rep.ruid, rep.reuid, rep.rsuid);
+    logf("[child] D report written uid=%d euid=%d setuid=%d errno=%d "
+         "resuid=%d/%d/%d\n",
+         rep.uid, rep.euid, rep.setuid_ret, rep.setuid_errno, rep.ruid,
+         rep.reuid, rep.rsuid);
+    log_proc_ids(getpid());
+    logf("[child] E exec sh\n");
     if (rep.setuid_ret != 0 || rep.reuid != 0)
     {
         logf("[-] setuid(0) failed; not running a shell\n");
@@ -4486,6 +4532,12 @@ int main(int argc, char **argv)
         else
         {
             logf("[!] child report missing (n=%zd)\n", rn);
+            log_proc_ids(C);
+            log_proc_read(C, "wchan");
+            log_proc_read(C, "syscall");
+            log_proc_read(C, "stack");
+            (void)system("dmesg 2>/dev/null | tail -60");
+            logf("[!] child state dumped\n");
         }
     }
 
