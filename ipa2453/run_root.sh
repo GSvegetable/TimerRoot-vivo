@@ -64,6 +64,33 @@ A push "$PROBE" /data/local/tmp/probe.sh >/dev/null 2>&1 || die "push failed"
 A shell "chmod 755 /data/local/tmp/timer_ipa2453 /data/local/tmp/probe.sh" >/dev/null 2>&1
 LOG="/data/local/tmp/timer_${MODE}.log"
 
+# ---- preflight (read only, must pass before anything risky) ----------
+# The exploit is probabilistic: when a prerequisite is missing it does not
+# fail cleanly, it parks a stale timer node in the kernel and the device has
+# to be rebooted before the next try.  The self check answers the three
+# questions that decide success, so a blocked device is caught here instead
+# of after three reboots.
+say "preflight (read only self check)"
+PF=$(A shell "cd /data/local/tmp && ./timer_ipa2453 preflight 2>&1" 2>/dev/null | tr -d "\r")
+if [ -n "$PF" ]; then
+  echo "$PF" | sed "s/^/    /"
+  FATAL=""
+  for k in "timer alloc call site" "read trace_pipe_raw" "write tracing_on" "enable kmem events" "enlarge ring buffer"; do
+    if echo "$PF" | grep -q "FAIL\] $k"; then
+      FATAL="$FATAL $k"
+    fi
+  done
+  if [ -n "$FATAL" ]; then
+    warn "preflight found blocking problem(s):$FATAL"
+    warn "the exploit would fail and leave the kernel holding a stale node - fix this first"
+    warn "the full log is also on the device: /data/local/tmp/preflight.log"
+    exit 3
+  fi
+  say "preflight ok - the profile matches this device"
+else
+  warn "preflight produced no output (checker did not run) - continuing anyway"
+fi
+
 # ---- run ---------------------------------------------------------------
 run_once() {
   A shell "rm -f $LOG" >/dev/null 2>&1

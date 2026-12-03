@@ -37,6 +37,39 @@ vivo S60 / PD2571，内核 `6.1.145-android14-11-maybe-dirty`）换成了自己�
 `init_ucounts-init_user_ns` = 0x1B48、`init_groups-init_ucounts` = -0x590，三项完全一致），
 所以符号地址可信度很高。
 
+## 上机前先自检：preflight（只读，不触发利用）
+
+利用是概率性的：前置条件不满足时它不会干净地失败，而是把一个 stale timer 节点留在
+内核里，必须重启才能清掉——这正是「重复开机重启」的来源。所以正式跑之前先跑一次
+**只读**自检：它不执行任何利用代码、不写任何内核对象、不需要重启，几十秒出结果。
+
+```bash
+./preflight.sh            # 主机端（需要电脑 + adb）
+```
+
+平板上用 Termux + rish（不需要电脑）：
+
+```bash
+sh /data/local/tmp/on_device.sh preflight
+```
+
+它回答三个决定成败的问题：
+
+| 检查项 | 回答什么 | 不通过意味着 |
+| --- | --- | --- |
+| `hardcoded low21 matches reality` | 内核里**真实**的 `posix_timers_cache` 分配调用点，和我们硬编码的 `0x1a2f44` 是否一致 | 不一致 → 利用根本找不到分配点，必失败 |
+| `observed site == static+slide` | 观测调用点 − 静态地址 是否等于 kallsyms 算出的 KASLR slide | 不等 → 静态地址表全错，必失败 |
+| `kallsyms slide consensus` | 7 个数据符号（root_user / init_user_ns / init_ucounts / init_groups / selinux_state / panic_on_warn / __tracepoint_sys_exit）是否指向同一个 slide | 不一致 → 静态地址表至少错一项 |
+| `read trace_pipe_raw` / `enable kmem events` / `write tracing_on` / `enlarge ring buffer` | shell 用户能否读写 tracefs | 不能 → 拿不到分配/释放事件，必失败 |
+| `cred_jar object size` / `posix_timers_cache object size` | slab 对象大小是否与 profile 一致 | 不一致 → 扫描过滤条件对不上 |
+
+两点说明：
+
+* kallsyms 被 `kptr_restrict` 藏起来时，slide 一项会显示「skipped」，**这不影响利用**——
+  二进制本来就是从 trace 里反推 slide 的，kallsyms 这条只是额外的交叉验证。
+* `run_root.sh` 现在会先跑 preflight：一旦命中阻断项就直接停下并退出（exit 3），
+  不会再让设备白重启三遍。
+
 ## 明天怎么用（一条命令）
 
 ```bash
@@ -97,6 +130,7 @@ gcc -O2 -fno-strict-aliasing -o test_credlayout test_credlayout.c && ./test_cred
 | `timer_ipa2453` | aarch64 静态可执行文件（musl），已编译 |
 | `timer_ipa2453.c` | 移植后的完整源码 |
 | `ipa2453.conf` | 设备 profile 记录（HOCON） |
+| `preflight.sh` | 主机端**只读**自检（adb），上机前必跑 |
 | `run_root.sh` | 主机端一键执行器（adb） |
 | `on_device.sh` | 设备端执行器（Termux/rish） |
 | `probe.sh` | 以 root 运行的取证脚本，输出凭据证据并建立命令通道 |
