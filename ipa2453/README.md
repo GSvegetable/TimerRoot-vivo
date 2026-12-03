@@ -184,8 +184,9 @@ fake plant 之前读 `panic_on_warn`，非 0 就用同一个写原语清零**。
 
 * `ipa2453.conf`：改成**社区标准 schema**（含 dirty 档的身份字段），可直接丢进
   `/data/local/tmp/timer-conf/dirty/` 给社区 App 用。
-* `make_dirty_conf.sh`：从设备读 `ro.product.system.model` / `ro.build.version.release` /
-  `ro.build.version.sdk`，自动填好身份字段并推送到 App 的 profile 目录——身份字段必须
-  和设备完全一致，否则 App 会拒绝这个 profile。
+* `make_dirty_conf.sh`：从设备读 `ro.product.model`（即 App 用的 `Build.MODEL`，
+  取不到再退回 `ro.product.system.model` / `ro.product.vendor.model`）、
+  `ro.build.version.release`、`ro.build.version.sdk`，自动填好身份字段并推送到 App 的
+  profile 目录——身份字段必须和设备完全一致，否则 App 会拒绝这个 profile。
 * 本二进制额外接受社区 App 的调用约定 `timer --conf <path> <mode>`（profile 已编译进
   二进制，conf 路径会被忽略），因此可以直接顶替 `/data/local/tmp/timer` 给社区 App 用。
