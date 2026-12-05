@@ -98,3 +98,31 @@ adb pull /data/local/tmp/collect.txt
 7. `run_root.sh`：**内核干净时不再重启**（v4 那次本来就不用重启）。
 
 离线自检 26 项断言全绿；同源 x86 构建在沙箱真实 BTF 上回归通过。
+---
+
+## v5：按社区参考实现对齐子进程路径（2026-12-06 04:20）
+
+社区二进制（`MVN-TimerRoot/p7a/timer_p7a.c`，用我们那份 conf 跑）暴露出三处和本链**根本不同**的设计，
+而我们的症状恰好落在这些差异上：
+
+| # | 社区实现 | 我们（v4） | 后果 |
+| --- | --- | --- | --- |
+| 1 | 子进程醒来后**第一件事就是把报告写进管道**，之后才做文件 I/O | 先 `open(child_report.bin)`、`fopen(/proc/self/status)`，再写报告 | 假 cred 下这两个文件操作可能先把进程带走 → **报告永远出不来**（`n=0`）、文件也不存在 |
+| 2 | `setresgid/setuid` 放在 **worker**（fork 之后） | child 自己调 | child 的 `task->cred` 是假的、`task->real_cred` 是真的，`commit_creds()` 里有 `BUG_ON(task->cred != task->real_cred)` —— 在 child 里 setuid 会直接打挂内核；fork 的 `copy_creds()` 让 worker 的 `cred == real_cred` 才安全 |
+| 3 | `close(4)` 在 **fork 之后**才做 | fork 之前就关了 | worker 写不回自己的 setuid 结果 |
+
+v5 按这三条重排了子进程路径（`timer_ipa2453.c` 的 `wait_child_main` / 新增 `child_dump_diag()`）：
+
+* 报告**先**写进管道，诊断文件在**之后**；
+* uid≠0 的分支仍然先写报告再退出（父进程照样能拿到「不是 root」的事实）；
+* worker 里做 `setresgid(0)` / `setuid(0)` 并把结果写回管道，然后才 exec stage 脚本。
+
+**没有动的东西**：cred 布局、静态地址表、plant 逻辑、写原语 —— 那些已被 preflight 和运行日志证实是对的。
+
+## 两条路并行（目标是最快拿到 root）
+
+1. **本链**：v5 二进制已就绪（见 SHA256SUMS）。
+2. **另一个 agent 的 v11**：它手上有 `boot.img` / `vmlinux.elf` / `vmlinux.btf` / `nm.txt`，
+   并且已经把 `rb_erase` / `rb_next` / `posix_cpu_timers_exit` 的真实语义核对完了。
+   **如果它的 v11 在这台 iPA2453 上跑通了，直接用它的二进制** —— 目标是最快拿到 root，
+   不是哪份代码更“正统”。

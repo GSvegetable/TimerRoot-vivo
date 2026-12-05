@@ -2666,6 +2666,54 @@ static unsigned long long leak_cred(unsigned char *raw,
     return 0;
 }
 
+/*
+ * The diagnostics that touch the filesystem.
+ *
+ * They run *after* the report has already gone out over the pipe.  The
+ * child carries a forged cred, so every file operation it makes goes
+ * through the LSM and through the cred's sub-objects.  If one of those
+ * operations takes the process down, the parent still has the report and
+ * the run is not lost - which is exactly what happened when these two
+ * blocks sat in front of the report write.
+ */
+static void child_dump_diag(const struct child_report *rep)
+{
+    {
+        int rf = open("/data/local/tmp/child_report.bin",
+                      O_WRONLY | O_CREAT | O_TRUNC, 0644);
+
+        if (rf >= 0)
+        {
+            (void)write(rf, rep, sizeof(*rep));
+            close(rf);
+        }
+        else
+            logf("[childdiag] open child_report.bin failed errno=%d\n", errno);
+    }
+    {
+        FILE *f = fopen("/proc/self/status", "r");
+        char ln[256];
+        FILE *sf = fopen("/data/local/tmp/child_status.txt", "w");
+
+        if (f)
+        {
+            while (fgets(ln, sizeof(ln), f))
+                if (!strncmp(ln, "Uid:", 4) || !strncmp(ln, "Gid:", 4) ||
+                    !strncmp(ln, "Cap", 3) || !strncmp(ln, "Seccomp:", 8))
+                {
+                    logf("[child] %s", ln);
+                    if (sf)
+                        fputs(ln, sf);
+                }
+            fclose(f);
+        }
+        else
+            logf("[childdiag] open /proc/self/status failed errno=%d\n", errno);
+        if (sf)
+            fclose(sf);
+    }
+}
+
 static int wait_child_main(const char *mode)
 {
     struct child_report rep;
@@ -2683,43 +2731,7 @@ static int wait_child_main(const char *mode)
     rep.magic = CHILD_MAGIC;
     rep.uid = (int)syscall(SYS_getuid);
     rep.euid = (int)syscall(SYS_geteuid);
-    logf("[child] woke uid=%d euid=%d\n", rep.uid, rep.euid);
-    logf("[child] woke uid=%d euid=%d\n", rep.uid, rep.euid);
-    /* Drop the report in a file as well: when the pipe breaks (the child
-     * dies, or the write is lost) this file is the only evidence left. */
-    {
-        int rf = open("/data/local/tmp/child_report.bin",
-                      O_WRONLY | O_CREAT | O_TRUNC, 0644);
-
-        if (rf >= 0)
-        {
-            (void)write(rf, &rep, sizeof(rep));
-            close(rf);
-        }
-    }
-    {
-        FILE *f = fopen("/proc/self/status", "r");
-        char ln[256];
-        /* The same lines go to a file: when the pipe breaks this is the
-         * only record of what the child actually looked like. */
-        FILE *sf = fopen("/data/local/tmp/child_status.txt", "w");
-
-        if (f)
-        {
-            while (fgets(ln, sizeof(ln), f))
-                if (!strncmp(ln, "Uid:", 4) || !strncmp(ln, "Gid:", 4) ||
-                    !strncmp(ln, "Cap", 3) || !strncmp(ln, "Seccomp:", 8))
-                {
-                    logf("[child] %s", ln);
-                    if (sf)
-                        fputs(ln, sf);
-                }
-            fclose(f);
-        }
-        if (sf)
-            fclose(sf);
-    }
-
+    logf("[child] woke uid=%d euid=%d mode=%s\n", rep.uid, rep.euid, mode);
     if (rep.uid != 0)
     {
         rep.setuid_ret = -1;
@@ -2762,6 +2774,8 @@ static int wait_child_main(const char *mode)
             if (rw == (ssize_t)sizeof(rep))
                 fl |= 2;
         }
+        /* The filesystem diagnostics come after the report, never before. */
+        child_dump_diag(&rep);
         {
             int sf = open("/sys/fs/selinux/enforce", O_WRONLY);
 
@@ -2778,7 +2792,6 @@ static int wait_child_main(const char *mode)
             else
                 ef = errno & 0x3f;
         }
-        close(4);
         logf("[fake] child uid=%d euid=%d; forking worker\n",
              rep.uid, rep.euid);
         w = fork();
@@ -2799,6 +2812,36 @@ static int wait_child_main(const char *mode)
             char *const av[] = {(char *)"sh",
                                 (char *)"/data/local/tmp/ksu_stage.sh", NULL};
 
+            /*
+             * Normalize here and not in the child.  The child's
+             * task->cred is the forged one while task->real_cred is
+             * still the original, and commit_creds() has
+             * BUG_ON(task->cred != task->real_cred) - a setuid in the
+             * child takes the whole kernel down.  fork() ran
+             * copy_creds(), so this worker's cred == real_cred and the
+             * setuid below is safe.  The result goes back over the pipe.
+             */
+            {
+                long sg, su;
+                uid_t ru = 0, eu = 0, suid = 0;
+
+                errno = 0;
+                sg = syscall(SYS_setresgid, 0, 0, 0);
+                logf("[fake] worker setresgid(0)=%ld errno=%d\n", sg, errno);
+                errno = 0;
+                su = syscall(SYS_setuid, 0);
+                rep.setuid_ret = (int)su;
+                rep.setuid_errno = errno;
+                getresuid(&ru, &eu, &suid);
+                rep.ruid = (int)ru;
+                rep.reuid = (int)eu;
+                rep.rsuid = (int)suid;
+                (void)write(4, &rep, sizeof(rep));
+                close(4);
+                logf("[fake] worker setuid(0)=%d errno=%d resuid=%d/%d/%d\n",
+                     rep.setuid_ret, rep.setuid_errno, rep.ruid, rep.reuid,
+                     rep.rsuid);
+            }
             errno = 0;
             execve("/system/bin/sh", av, envp);
             {
@@ -2814,6 +2857,7 @@ static int wait_child_main(const char *mode)
         }
         if (w > 0)
             waitpid(w, &st, 0);
+        close(4);
         logf("[fake] worker exit=%#x flags=%d errno=%d\n", st, fl, ef);
         _exit(0x40 | fl | ef | ((st & 0xff) << 8));
     }
@@ -2842,17 +2886,8 @@ static int wait_child_main(const char *mode)
     }
     (void)write(4, &rep, sizeof(rep));
     close(4);
-    /* The same report to the file, now with the setuid result in it. */
-    {
-        int rf = open("/data/local/tmp/child_report.bin",
-                      O_WRONLY | O_CREAT | O_TRUNC, 0644);
-
-        if (rf >= 0)
-        {
-            (void)write(rf, &rep, sizeof(rep));
-            close(rf);
-        }
-    }
+    /* The report to the files, now with the setuid result in it. */
+    child_dump_diag(&rep);
     logf("[child] setuid(0)=%d errno=%d resuid=%d/%d/%d\n",
          rep.setuid_ret, rep.setuid_errno, rep.ruid, rep.reuid, rep.rsuid);
     if (rep.setuid_ret != 0)
