@@ -25,7 +25,26 @@
 
 ---
 
-## 第 2 步：在 Termux 里跑一条命令
+## 第 2 步：把文件弄进 Termux（两条路，选一条）
+
+### 路线 A（推荐，不依赖 GitHub 可达性）
+
+本项目的 zip 就在我们对话的附件里。**用平板浏览器直接下载这个 zip**（存到「下载」目录），
+然后在 Termux 里执行：
+
+```bash
+pkg install -y unzip
+mkdir -p ~/ipa2453 && cd ~/ipa2453
+unzip -o /sdcard/Download/ipa2453-root.zip
+mv ipa2453-root/* . 2>/dev/null; rmdir ipa2453-root 2>/dev/null
+chmod +x timer_ipa2453 *.sh
+sha256sum timer_ipa2453    # 必须是 885be6cc8914b9ff899a64bfe6aae5cb13e85c0230ea0c7a6f29ec774be5562c
+```
+
+（zip 文件名可能带 `ipa2453-root (1).zip` 之类，按实际名字改；
+`unzip -o /sdcard/Download/*.zip` 也行。）
+
+### 路线 B（在 Termux 里直接从 GitHub 拉）
 
 打开 Termux，把下面这一整行粘进去回车：
 
@@ -38,10 +57,8 @@ mkdir -p ~/ipa2453 && cd ~/ipa2453; for i in 1 2 3 4 5; do curl -fL --retry 3 --
 
 看到 `uid=2000(shell)` 就成了。
 
-> 如果 curl 一直失败（移动网络下 GitHub raw 偶尔抽风）：
-> 用浏览器打开 <https://github.com/GSvegetable/TimerRoot-vivo/tree/main/ipa2453>，
-> 把 `termux_get.sh` 另存到「下载」目录，再在 Termux 里执行
-> `cp /sdcard/Download/termux_get.sh ~/ipa2453/ && bash ~/ipa2453/termux_get.sh`。
+> 如果 curl 一直失败（移动网络下 GitHub raw 经常抽风甚至完全不通），
+> 回头走**路线 A**（下载 zip），那条路完全不需要 GitHub 可达。
 
 ---
 

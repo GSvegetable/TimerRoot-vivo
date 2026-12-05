@@ -41,9 +41,22 @@ get_one() {
   return 1
 }
 
+have_it() {
+  f="$1"
+  [ -f "$f" ] || return 1
+  if [ "$f" = "timer_ipa2453" ] && command -v sha256sum >/dev/null 2>&1; then
+    [ "$(sha256sum "$f" | cut -d" " -f1)" = "$BIN_SHA" ] || return 1
+  fi
+  return 0
+}
+
 say "downloading into $DIR"
 FAIL=""
 for f in $FILES; do
+  if have_it "$f"; then
+    say "have $f (already there)"
+    continue
+  fi
   ok=0
   for round in 1 2 3; do
     if get_one "$f"; then ok=1; break; fi

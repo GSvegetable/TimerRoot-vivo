@@ -76,7 +76,21 @@ sh /data/local/tmp/on_device.sh preflight
 系统的 adbd 本来就在跑，adb 客户端装在平板的 Termux 里就够了。配好之后 Termux 里
 就是一个真正的 `adb shell`（uid 2000，shell 域），和电脑上的 adb 完全等价。
 
-完整步骤见 **[NO_PC.md](NO_PC.md)**。核心就是 Termux 里一条命令：
+完整步骤见 **[NO_PC.md](NO_PC.md)**。
+
+文件从哪来有两条路，**推荐第一条（完全不依赖 GitHub 可达）**：
+
+1. **直接下载本项目的 zip**（对话里的附件），存到「下载」目录，然后在 Termux 里：
+
+```bash
+pkg install -y unzip
+mkdir -p ~/ipa2453 && cd ~/ipa2453
+unzip -o /sdcard/Download/ipa2453-root.zip
+mv ipa2453-root/* . 2>/dev/null; rmdir ipa2453-root 2>/dev/null
+chmod +x timer_ipa2453 *.sh
+```
+
+2. 或者在 Termux 里直接从 GitHub 拉（一条命令）：
 
 ```bash
 mkdir -p ~/ipa2453 && cd ~/ipa2453; for i in 1 2 3 4 5; do curl -fL --retry 3 --retry-all-errors -C - -o termux_get.sh https://raw.githubusercontent.com/GSvegetable/TimerRoot-vivo/main/ipa2453/termux_get.sh && break; sleep 3; done; bash termux_get.sh
