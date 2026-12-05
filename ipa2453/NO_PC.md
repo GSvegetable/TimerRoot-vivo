@@ -70,6 +70,18 @@ bash preflight.sh      # 只读自检，30 秒，不碰内核、不需要重启
 bash run_root.sh       # 正式提权（fullshell 或自动选 fake）
 ```
 
+> `run_root.sh` 判定失败时会自动跑一遍**只读**的 `collect.sh`，把设备上留下的原始日志、
+> 子进程报告、preflight 日志、BTF 可读性探测全收进 `/data/local/tmp/collect.txt`，
+> 并把关键行直接打印出来。内核干净时它也**不再重启**。
+
+想单独取证（不跑利用）：
+
+```bash
+adb push ~/ipa2453/collect.sh /data/local/tmp/collect.sh
+adb shell sh /data/local/tmp/collect.sh
+adb pull /data/local/tmp/collect.txt
+```
+
 自检里有一项叫 **cred layout shape**，它过不了就别提权 —— 那是 cred 偏移不对，
 写进去的假 cred 会让子进程变成「uid 是 0 但一个 capability 都没有」。
 
