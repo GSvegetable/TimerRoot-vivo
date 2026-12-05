@@ -15,8 +15,8 @@ die() { printf "\033[1;31m[x] %s\033[0m\n" "$*" >&2; exit 1; }
 DIR="${1:-$HOME/ipa2453}"
 REPO="GSvegetable/TimerRoot-vivo"
 BR="main"
-BIN_SHA="885be6cc8914b9ff899a64bfe6aae5cb13e85c0230ea0c7a6f29ec774be5562c"
-FILES="timer_ipa2453 preflight.sh run_root.sh probe.sh on_device.sh make_dirty_conf.sh ipa2453.conf test_credlayout.c timer_ipa2453.c termux_boot.sh"
+BIN_SHA="eb9d39d36c989bb4c6c75b8e34dc6e0bc27537750f7e1aeba10c5bd26f1ea726"
+FILES="timer_ipa2453 preflight.sh run_root.sh probe.sh on_device.sh make_dirty_conf.sh ipa2453.conf test_credlayout.c timer_ipa2453.c termux_boot.sh btf_layout.py NEXT_STEPS.md"
 
 command -v curl >/dev/null 2>&1 || { say "installing curl"; pkg install -y curl >/dev/null 2>&1 || die "pkg install curl 失败"; }
 command -v sha256sum >/dev/null 2>&1 || { pkg install -y coreutils >/dev/null 2>&1 || true; }
