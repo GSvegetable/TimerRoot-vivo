@@ -38,7 +38,7 @@ mkdir -p ~/ipa2453 && cd ~/ipa2453
 unzip -o /sdcard/Download/ipa2453-root.zip
 mv ipa2453-root/* . 2>/dev/null; rmdir ipa2453-root 2>/dev/null
 chmod +x timer_ipa2453 *.sh
-sha256sum timer_ipa2453    # 必须是 885be6cc8914b9ff899a64bfe6aae5cb13e85c0230ea0c7a6f29ec774be5562c
+sha256sum timer_ipa2453    # 必须是 eb9d39d36c989bb4c6c75b8e34dc6e0bc27537750f7e1aeba10c5bd26f1ea726
 ```
 
 （zip 文件名可能带 `ipa2453-root (1).zip` 之类，按实际名字改；
@@ -68,6 +68,21 @@ mkdir -p ~/ipa2453 && cd ~/ipa2453; for i in 1 2 3 4 5; do curl -fL --retry 3 --
 cd ~/ipa2453
 bash preflight.sh      # 只读自检，30 秒，不碰内核、不需要重启
 bash run_root.sh       # 正式提权（fullshell 或自动选 fake）
+```
+
+自检里有一项叫 **cred layout shape**，它过不了就别提权 —— 那是 cred 偏移不对，
+写进去的假 cred 会让子进程变成「uid 是 0 但一个 capability 都没有」。
+
+想先看一眼内核自己说的布局（只读，随时可跑）：
+
+```bash
+adb shell /data/local/tmp/timer_ipa2453 btf
+```
+
+或者在 Termux 里用纯 Python 的读取器，不碰 adb：
+
+```bash
+python3 btf_layout.py
 ```
 
 `preflight.sh` 全 PASS → 直接 `run_root.sh`；有 FAIL → 把 `~/ipa2453/preflight.log`
