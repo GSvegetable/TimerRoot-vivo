@@ -7,11 +7,14 @@
 vivo S60 / PD2571，内核 `6.1.145-android14-11-maybe-dirty`）换成了自己的 payload 构造。
 它反复失败的两个根因都已经定位：
 
-1. **cred 布局用错了一半。** 我们这台是 `uid@0x4`（6.1 的 4 字节 `atomic_t usage` 把
-   整块 uid/gid 下移 4 字节），而 PD2571 那条链是 `uid@0x8`。照抄会导致 `euid` 落在
-   `rb_left` 那个词的高 32 位里（拿到的是内核地址而不是 0），提权门禁必然失败。
-   上游魅族 6.1.25 参考档是 `uid@0x4`，它为此**专门多了一个 `fake_euid` 归零 plant**；
-   本移植把这个 plant 补了回来。
+1. **cred 布局抄错了内核家族。** 原先照抄的是社区的 Pixel `6.1.172-android14-11`
+   档（`uid@0x4`、capability 词在 `0x28..0x48`），但真机 trace 实测本机
+   `sizeof(struct cred) = 0xb8`，属于**另一族**（`uid@0x8`、capability 词在
+   `0x2c..0x4c`、`securebits` 在 `0x28`）。差的这 4 字节会把 FULLCAP 直接写到
+   `securebits` 上 → 置上 `SECBIT_NOROOT` → 子进程「uid 是 0，但一个 capability
+   都没有」，提权门禁必然失败。现在改成**运行时读 `/sys/kernel/btf/vmlinux`**，
+   偏移一律以运行中的内核为准；BTF 读不到时按实测的 `sizeof(cred)` 选族。
+   详见 [NEXT_STEPS.md](NEXT_STEPS.md)。
 2. **误判「写 0 必 panic」。** 内核写原语是 `rb_erase` 里的
    `child->__rb_parent_color = parent->__rb_parent_color | color`：写值取自节点的
    假父指针，写点是 `rb_left`。父指针为 0 时才走 `root->rb_root = child` 把树根写坏；
@@ -70,6 +73,43 @@ sh /data/local/tmp/on_device.sh preflight
 * `run_root.sh` 现在会先跑 preflight：一旦命中阻断项就直接停下并退出（exit 3），
   不会再让设备白重启三遍。
 
+## 先看复盘：NEXT_STEPS.md
+
+第一次真机运行的日志分析、根因（cred 偏移抄错了内核家族）、以及随之而来的
+运行时 BTF 自适应方案，都写在 **[NEXT_STEPS.md](NEXT_STEPS.md)** 里。
+
+## 运行时 BTF 自适应（这一版的关键改动）
+
+内核自带类型信息 `/sys/kernel/btf/vmlinux`。二进制在动手之前先读出
+`struct cred` / `struct task_struct` / `struct k_itimer` 的真实成员偏移，
+**所有偏移一律以运行中的内核为准**；内置 profile 只在 BTF 不可读时兜底，
+而且兜底也改成按真机实测的 `sizeof(struct cred)` 选族
+（0xb0 → Pixel 族，0xb8 → vivo 已验证族）。
+
+```bash
+./timer_ipa2453 btf          # 只读，不碰任何内核对象
+```
+
+`[profile]` 是内置值，`[btf]` 是内核自己说的：
+
+```
+[profile] uid=0x8 euid=0x18 egid=0x1c fsuid=0x20 fsgid=0x24 securebits=0x28
+[profile] cap=0x2c/0x34/0x3c/0x44/0x4c
+[btf]     uid=0x8 euid=0x18 egid=0x1c fsuid=0x20 fsgid=0x24 securebits=0x28
+[btf]     cap=0x2c/0x34/0x3c/0x44/0x4c
+[btf]     cred_size=0xb8 task_cred_off=0x838 timer_node_off=0x78
+```
+
+还有一道闸门：布局必须满足 `uid < euid < securebits < cap_inheritable`，
+且五个 capability 词严格递增，否则直接拒绝跑 —— 宁可不跑，也不要写坏一个 cred
+把机器弄挂。preflight 里也会检查这一项。
+
+Termux 里没有 Python 时用 `btf_layout.py`（纯标准库）自己看：
+
+```bash
+python btf_layout.py
+```
+
 ## 没有电脑时怎么办
 
 电脑坏了/不在手边也不影响：**Android 11+ 的无线调试可以让平板给自己配对**，
@@ -121,6 +161,7 @@ sh /data/local/tmp/on_device.sh fullshell
 | --- | --- | --- |
 | `fullshell` | 无 | uid 0 交互 shell + 一个常驻 root 命令通道 + 完整凭据证据 |
 | `fake` | 装了就更好（KernelSU 管理器） | uid 0 + `ksud late-load` + `kernelsu` LKM 常驻 |
+| `btf` | 无 | 只读：打印内核真实布局与内置 profile 的对比，不碰任何内核对象 |
 
 `auto` 模式按设备上有没有 `me.weishu.kernelsu` 自动选；没有管理器也能拿到 root，
 只是形态是 shell 域 root 而不是 KernelSU。
@@ -160,6 +201,7 @@ gcc -O2 -fno-strict-aliasing -o test_credlayout test_credlayout.c && ./test_cred
 | `timer_ipa2453.c` | 移植后的完整源码 |
 | `ipa2453.conf` | 设备 profile 记录（HOCON） |
 | `preflight.sh` | 主机端**只读**自检（adb），上机前必跑 |
+| `NEXT_STEPS.md` | 第一次真机运行的复盘：根因分析 + 明日流程 |
 | `termux_get.sh` | Termux 里一键抓取本项目全部文件（带 sha256 校验） |
 | `termux_boot.sh` | Termux 里让 adb 通过无线调试**自配对**连上本机 |
 | `NO_PC.md` | 没有电脑时的完整操作手册 |
@@ -167,6 +209,7 @@ gcc -O2 -fno-strict-aliasing -o test_credlayout test_credlayout.c && ./test_cred
 | `on_device.sh` | 设备端执行器（Termux/rish） |
 | `probe.sh` | 以 root 运行的取证脚本，输出凭据证据并建立命令通道 |
 | `test_credlayout.c` | cred 布局主机端单元测试 |
+| `btf_layout.py` | 纯 Python 的 BTF 读取器，Termux 里直接跑，验证内核真实布局 |
 
 ## 致谢与来源
 
@@ -199,17 +242,19 @@ gcc -O2 -fno-strict-aliasing -o test_credlayout test_credlayout.c && ./test_cred
   自动推导 profile）、`docs/porting.md` + `SKILL.md`（16 道验证门 F1–F16，含 QEMU 对
   工厂 Image 的批量验证）、`PORT_LOG.md`（逐门证据）。
 
-**它的 `timer_p7a.c` 独立印证了本移植的 cred 布局结论**：注释里写明 6.1 的 `cred.usage`
+**它的 `timer_p7a.c` 说明了 cred 布局的分叉点**：注释里写明 6.1 的 `cred.usage`
 是 4 字节 atomic_t，所以 `euid` 正好落在被 rb_erase 污染的那个词里（`euid = high32(dest)`），
-必须靠 `cred_euid_off` 单独归零；它的 `cred_uid_off` 自检也只接受 4 或 8。
+必须靠 `cred_euid_off` 单独归零；它的 `cred_uid_off` 自检也只接受 4 或 8 ——
+**本机实测是 8**（`sizeof(cred)=0xb8` 那族），所以 4 那套不能照抄，
+这正是本次真机失败的直接原因。
 
 它的 `conf/6.1.172-android14-11-g8d0115b07367-ab16385437.conf`（同内核版本 Pixel 档）与本机
 推导的 vivo 档**逐项吻合**：
 
 | 字段 | 社区 Pixel 6.1.172 | 本机 vivo 6.1.172 |
 | --- | --- | --- |
-| `cred_uid_off` / `cred_euid_off` | 0x4 / 0x14 | 0x4 / 0x14 ✅ |
-| `cred_cap_off` / `cred_cap_count` | 0x28 / 5 | 0x28 / 5 ✅ |
+| `cred_uid_off` / `cred_euid_off` | 0x4 / 0x14 | **0x8 / 0x18**（0xb8 那族） |
+| `cred_cap_off` / `cred_cap_count` | 0x28 / 5 | **0x2c / 5** |
 | cred 尾字段 | 0x78/0x80/0x88/0x90/0x98 | 同 ✅ |
 | `task_cred_off` / `fake_cred_off` | 0x838 / 0x18 | 同 ✅ |
 | `timer_alloc` / `pcp_free` | 0x108 / 1 | 同 ✅ |

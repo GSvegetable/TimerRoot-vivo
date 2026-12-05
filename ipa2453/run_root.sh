@@ -75,7 +75,7 @@ PF=$(A shell "cd /data/local/tmp && ./timer_ipa2453 preflight 2>&1" 2>/dev/null 
 if [ -n "$PF" ]; then
   echo "$PF" | sed "s/^/    /"
   FATAL=""
-  for k in "timer alloc call site" "read trace_pipe_raw" "write tracing_on" "enable kmem events" "enlarge ring buffer"; do
+  for k in "timer alloc call site" "read trace_pipe_raw" "write tracing_on" "enable kmem events" "enlarge ring buffer" "cred layout shape"; do
     if echo "$PF" | grep -q "FAIL\] $k"; then
       FATAL="$FATAL $k"
     fi

@@ -17,6 +17,11 @@ for TR in /sys/kernel/tracing /sys/kernel/debug/tracing; do
 done
 
 case "$MODE" in
+  btf)
+    echo "[*] reading the kernel layout from BTF"
+    cd "$D" || exit 1
+    ./timer_ipa2453 btf
+    ;;
   preflight)
     echo "[*] running preflight (read only, no exploit code)"
     cd "$D" || exit 1
@@ -34,6 +39,6 @@ case "$MODE" in
     exec ./timer_ipa2453 fake
     ;;
   *)
-    echo "usage: $0 [preflight|fullshell|fake]"; exit 1
+    echo "usage: $0 [btf|preflight|fullshell|fake]"; exit 1
     ;;
 esac
