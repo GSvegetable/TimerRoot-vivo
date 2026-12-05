@@ -70,6 +70,21 @@ sh /data/local/tmp/on_device.sh preflight
 * `run_root.sh` 现在会先跑 preflight：一旦命中阻断项就直接停下并退出（exit 3），
   不会再让设备白重启三遍。
 
+## 没有电脑时怎么办
+
+电脑坏了/不在手边也不影响：**Android 11+ 的无线调试可以让平板给自己配对**，
+系统的 adbd 本来就在跑，adb 客户端装在平板的 Termux 里就够了。配好之后 Termux 里
+就是一个真正的 `adb shell`（uid 2000，shell 域），和电脑上的 adb 完全等价。
+
+完整步骤见 **[NO_PC.md](NO_PC.md)**。核心就是 Termux 里一条命令：
+
+```bash
+mkdir -p ~/ipa2453 && cd ~/ipa2453; for i in 1 2 3 4 5; do curl -fL --retry 3 --retry-all-errors -C - -o termux_get.sh https://raw.githubusercontent.com/GSvegetable/TimerRoot-vivo/main/ipa2453/termux_get.sh && break; sleep 3; done; bash termux_get.sh
+```
+
+它会装 `android-tools`、把本项目文件抓下来（**带 sha256 校验**，移动网络下经常只下到一半）、
+再自动完成无线调试的自配对，最后打印 `adb shell id`。
+
 ## 明天怎么用（一条命令）
 
 ```bash
@@ -131,6 +146,9 @@ gcc -O2 -fno-strict-aliasing -o test_credlayout test_credlayout.c && ./test_cred
 | `timer_ipa2453.c` | 移植后的完整源码 |
 | `ipa2453.conf` | 设备 profile 记录（HOCON） |
 | `preflight.sh` | 主机端**只读**自检（adb），上机前必跑 |
+| `termux_get.sh` | Termux 里一键抓取本项目全部文件（带 sha256 校验） |
+| `termux_boot.sh` | Termux 里让 adb 通过无线调试**自配对**连上本机 |
+| `NO_PC.md` | 没有电脑时的完整操作手册 |
 | `run_root.sh` | 主机端一键执行器（adb） |
 | `on_device.sh` | 设备端执行器（Termux/rish） |
 | `probe.sh` | 以 root 运行的取证脚本，输出凭据证据并建立命令通道 |
