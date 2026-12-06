@@ -26,6 +26,7 @@ FRZ_MD5=4e2e40077a13d45feb55bd312f4ded0f
 URL=https://raw.githubusercontent.com/GSvegetable/TimerRoot-vivo/main/ipa2453/timer_vivo16
 URL2=https://cdn.jsdelivr.net/gh/GSvegetable/TimerRoot-vivo@main/ipa2453/timer_vivo16
 FRZ_URL=https://raw.githubusercontent.com/GSvegetable/TimerRoot-vivo/main/ipa2453/freezer16
+FRZ_URL2=https://cdn.jsdelivr.net/gh/GSvegetable/TimerRoot-vivo@main/ipa2453/freezer16
 D=/data/local/tmp
 CONF=$D/timer.conf
 LOG=$D/timer_last.log
@@ -38,6 +39,23 @@ CMD="$D/$BIN --conf $CONF shell"
 
 say()  { printf '\n=== %s ===\n' "$*"; }
 die()  { printf '[!] %s\n' "$*"; exit 1; }
+
+# Download and check the md5 after every attempt: raw.githubusercontent
+# sometimes answers 200 with an empty body, so a 'curl || curl' chain
+# would happily accept the broken mirror.
+fetch_verified() {
+    _out=$1; _want=$2; shift 2
+    for _u in "$@"; do
+        for _i in 1 2 3; do
+            curl -L --max-time 180 --retry 2 -o "$_out" "$_u" >/dev/null 2>&1
+            if [ -f "$_out" ] && [ "$(md5sum "$_out" | cut -d' ' -f1)" = "$_want" ]; then
+                return 0
+            fi
+            sleep 2
+        done
+    done
+    return 1
+}
 
 ADDR=""
 save_addr() { ADDR=$(adb devices | awk '$2=="device" && $1 ~ /:/ {print $1; exit}'); }
@@ -84,9 +102,11 @@ case "${1:-}" in
     reconnect || die "adb 连不上：无线调试端口可能变了，重新配对一次再跑"
     echo "    设备端执行：$CMD"
     echo "    退出 root shell 后按 Ctrl-D 结束这次 adb shell。"
+    trap 'stty echo 2>/dev/null' EXIT INT TERM
     stty -echo 2>/dev/null || true
     { printf '%s\n' "$CMD"; cat; } | adb shell -t
     stty echo 2>/dev/null || true
+    trap - EXIT INT TERM
     exit 0
     ;;
 esac
@@ -106,12 +126,12 @@ if [ "${QUICK:-0}" != "1" ]; then
 
     say "3/6  下载并校验 $BIN"
     if [ ! -f "$HERE/$BIN" ] || [ "$(md5sum "$HERE/$BIN" | cut -d' ' -f1)" != "$MD5" ]; then
-        curl -L --retry 3 -o "$HERE/$BIN" "$URL" || curl -L --retry 3 -o "$HERE/$BIN" "$URL2" || die "下载失败"
+        fetch_verified "$HERE/$BIN" "$MD5" "$URL" "$URL2" || die "下载失败（md5 不匹配）"
     fi
     [ "$(md5sum "$HERE/$BIN" | cut -d' ' -f1)" = "$MD5" ] || die "本地 md5 不对，别跑"
     echo "    本地 md5 = $MD5"
     if [ ! -f "$HERE/$FRZ" ] || [ "$(md5sum "$HERE/$FRZ" | cut -d' ' -f1)" != "$FRZ_MD5" ]; then
-        curl -L --retry 3 -o "$HERE/$FRZ" "$FRZ_URL" || echo "    (freezer16 下载失败，不影响主链)"
+        fetch_verified "$HERE/$FRZ" "$FRZ_MD5" "$FRZ_URL" "$FRZ_URL2" || echo "    (freezer16 下载失败，不影响主链)"
     fi
 
     say "4/6  推送并核对设备端 md5"
