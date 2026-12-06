@@ -1,0 +1,165 @@
+#!/data/data/com.termux/files/usr/bin/sh
+# go_root16.sh -- iPA2453 (vivo iQOO Pad 2): 跑 timer_vivo16
+#
+#   bash go_root16.sh            # 准备：推送 + 校验 + 自检，然后提示下一步
+#   bash go_root16.sh shell      # 一条命令进交互式 adb shell 并自动下发命令
+#   bash go_root16.sh collect    # 取日志并判读
+#   REBOOT=1 bash go_root16.sh   # 先重启一次再跑
+#   QUICK=1  bash go_root16.sh   # 跳过下载/自检（设备上已有二进制时）
+#
+# v16 = v15 + 公开实现（6.1-android14-11 同族移植版）验证过的收尾：
+#   * panic_on_warn 先置 0（内核 WARN 不再把机器打挂）
+#   * 子进程在运行时自己认 fd 9 的 pty（exec 后 g_use_pty 是 0，老代码是死路）
+#   * 只有 stdin 真是 tty 时才 exec 'sh -i'，否则打印 ROOT_SHELL_OK 就收工
+#   * cred 落地后立刻释放 spray 池（几百 MB skbuff 回到 buddy）
+#   * 48 MB scratch 改成 mmap，freezer 可以用 SIGUSR1 归还
+#   * 附带 freezer16（root 收尾：迁 cgroup + 释放 + 冻结）
+#
+# 只需要平板上的 Termux + adb（无线调试连自己）。
+
+set -u
+
+BIN=timer_vivo16
+FRZ=freezer16
+MD5=2a30de46a0293607a8363c7810f0af75
+FRZ_MD5=4e2e40077a13d45feb55bd312f4ded0f
+URL=https://raw.githubusercontent.com/GSvegetable/TimerRoot-vivo/main/ipa2453/timer_vivo16
+URL2=https://cdn.jsdelivr.net/gh/GSvegetable/TimerRoot-vivo@main/ipa2453/timer_vivo16
+FRZ_URL=https://raw.githubusercontent.com/GSvegetable/TimerRoot-vivo/main/ipa2453/freezer16
+D=/data/local/tmp
+CONF=$D/timer.conf
+LOG=$D/timer_last.log
+PROOF=$D/root_proof.txt
+STEP=$D/child_step.txt
+FLOG=$D/freezer.log
+HERE="$(cd "$(dirname "$0")" && pwd)"
+LOCAL_LOG=$HERE/timer_last.log
+CMD="$D/$BIN --conf $CONF shell"
+
+say()  { printf '\n=== %s ===\n' "$*"; }
+die()  { printf '[!] %s\n' "$*"; exit 1; }
+
+ADDR=""
+save_addr() { ADDR=$(adb devices | awk '$2=="device" && $1 ~ /:/ {print $1; exit}'); }
+reconnect() {
+    i=0
+    while [ $i -lt 60 ]; do
+        [ "$(adb get-state 2>/dev/null)" = "device" ] && return 0
+        [ -n "$ADDR" ] && adb connect "$ADDR" >/dev/null 2>&1
+        sleep 2
+        i=$((($i + 1)))
+    done
+    return 1
+}
+
+case "${1:-}" in
+  collect)
+    say "取日志"
+    rm -f "$LOCAL_LOG"
+    adb pull "$LOG" "$LOCAL_LOG" >/dev/null 2>&1
+    echo "--- proof ---"; adb shell "cat $PROOF 2>/dev/null" | sed 's/^/    /'
+    echo "--- step  ---"; adb shell "cat $STEP 2>/dev/null" | sed 's/^/    /'
+    if [ ! -s "$LOCAL_LOG" ]; then
+        echo "[!] 设备上没有日志：利用进程根本没启动（不是失败了，是没跑）"
+        exit 1
+    fi
+    echo "--- log tail ---"; tail -40 "$LOCAL_LOG"
+    echo
+    if grep -q 'ROOT_SHELL_OK' "$LOCAL_LOG" 2>/dev/null || grep -q 'child confirmed uid=0' "$LOCAL_LOG"; then
+        echo "[成功] root shell 已经起来了"
+    elif grep -q 'uid/gid block zeroed' "$LOCAL_LOG"; then
+        echo "[半程] cred 已清零但握手没走完：把 timer_last.log 全文发我"
+    elif grep -q 'recs=0' "$LOCAL_LOG"; then
+        echo "[仍卡在泄漏] 把 timer_last.log 全文发我"
+    else
+        echo "[待判读] 把 timer_last.log 全文发我"
+    fi
+    exit 0
+    ;;
+  shell)
+    say "交互式 adb shell（一次性下发命令）"
+    adb start-server >/dev/null 2>&1
+    save_addr
+    [ -n "$ADDR" ] && adb connect "$ADDR" >/dev/null 2>&1
+    reconnect || die "adb 连不上：无线调试端口可能变了，重新配对一次再跑"
+    echo "    设备端执行：$CMD"
+    echo "    退出 root shell 后按 Ctrl-D 结束这次 adb shell。"
+    stty -echo 2>/dev/null || true
+    { printf '%s\n' "$CMD"; cat; } | adb shell -t
+    stty echo 2>/dev/null || true
+    exit 0
+    ;;
+esac
+
+say "1/6  adb 连接"
+adb start-server >/dev/null 2>&1
+save_addr
+[ -n "$ADDR" ] && adb connect "$ADDR" >/dev/null 2>&1
+reconnect || die "adb 连不上：无线调试端口可能变了，重新配对一次再跑"
+echo "    adb device = $ADDR"
+
+if [ "${QUICK:-0}" != "1" ]; then
+    say "2/6  写入 conf"
+    [ -f "$HERE/timer.conf" ] || die "缺 timer.conf"
+    adb push "$HERE/timer.conf" "$CONF" >/dev/null || die "推 conf 失败"
+    echo "    已推送 timer.conf"
+
+    say "3/6  下载并校验 $BIN"
+    if [ ! -f "$HERE/$BIN" ] || [ "$(md5sum "$HERE/$BIN" | cut -d' ' -f1)" != "$MD5" ]; then
+        curl -L --retry 3 -o "$HERE/$BIN" "$URL" || curl -L --retry 3 -o "$HERE/$BIN" "$URL2" || die "下载失败"
+    fi
+    [ "$(md5sum "$HERE/$BIN" | cut -d' ' -f1)" = "$MD5" ] || die "本地 md5 不对，别跑"
+    echo "    本地 md5 = $MD5"
+    if [ ! -f "$HERE/$FRZ" ] || [ "$(md5sum "$HERE/$FRZ" | cut -d' ' -f1)" != "$FRZ_MD5" ]; then
+        curl -L --retry 3 -o "$HERE/$FRZ" "$FRZ_URL" || echo "    (freezer16 下载失败，不影响主链)"
+    fi
+
+    say "4/6  推送并核对设备端 md5"
+    adb push "$HERE/$BIN" "$D/$BIN" >/dev/null || die "推二进制失败"
+    adb shell chmod 755 "$D/$BIN"
+    [ -f "$HERE/$FRZ" ] && { adb push "$HERE/$FRZ" "$D/$FRZ" >/dev/null 2>&1; adb shell chmod 755 "$D/$FRZ" 2>/dev/null; }
+    DMD5=$(adb shell "md5sum $D/$BIN" | awk '{print $1}' | tr -d '\r')
+    echo "    设备端 md5 = $DMD5"
+    [ "$DMD5" = "$MD5" ] || die "设备端二进制不对（$DMD5），别跑"
+
+    say "5/6  只读自检（会写满 timer_last.log，正式跑之前会再清一次）"
+    adb shell "$D/$BIN" --conf "$CONF" selfcheck 2>&1 | tail -12
+else
+    say "2-5/6  QUICK=1：跳过下载、自检"
+    adb shell chmod 755 "$D/$BIN"
+    DMD5=$(adb shell "md5sum $D/$BIN" | awk '{print $1}' | tr -d '\r')
+    echo "    设备端 md5 = $DMD5"
+    [ "$DMD5" = "$MD5" ] || die "设备端二进制不对（$DMD5），别跑"
+fi
+
+if [ "${REBOOT:-0}" = "1" ]; then
+    say "6/6  重启后再跑"
+    adb reboot
+    sleep 20
+    reconnect || die "重启后 adb 没回来（无线调试端口可能变了）：先重新配对，再 REBOOT=0 跑"
+    echo "    adb 已重连：$ADDR"
+else
+    say "6/6  清掉旧日志"
+    adb shell "rm -f $LOG $PROOF $STEP $FLOG" >/dev/null 2>&1
+fi
+
+cat <<EOF
+
+----------------------------------------------------------------
+下一步（必须交互式，否则拿不到 root 提示符）：
+
+  1) 打开交互式 adb shell：
+         adb shell
+  2) 在设备 shell 里执行：
+         $CMD
+
+  看到 '#' 就是 root（敲 id 确认 uid=0(root)）。
+  用完 exit 退出 root shell；如果日志提示 park 了就别 kill 它，
+  直接重启平板清干净即可。
+
+  想要 root 收尾（释放内存 + 冻结残留进程，需要 root）：
+         $D/$FRZ 15000
+  日志：$FLOG
+----------------------------------------------------------------
+
+EOF
