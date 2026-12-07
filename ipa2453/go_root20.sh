@@ -1,0 +1,228 @@
+#!/data/data/com.termux/files/usr/bin/sh
+# go_root20.sh -- iPA2453 (vivo iQOO Pad 2): 跑 timer_vivo20
+#
+#   bash go_root20.sh            # 准备：推送 + 校验 + 自检，然后提示下一步
+#   bash go_root20.sh shell      # 一条命令进交互式 adb shell 并自动下发命令
+#   bash go_root20.sh collect    # 取日志并判读
+#   REBOOT=1 bash go_root20.sh   # 先重启一次再跑
+#   QUICK=1  bash go_root20.sh   # 跳过下载/自检（设备上已有二进制时）
+#
+# v20 = v19 + 满 capability 的 fake-cred 终局（kern 模式）
+#   * v19 已经能在平板上拿到 uid=0 的 root shell，但 capability 只有
+#     0x80000c0（SETUID/SETGID/SYS_NICE），没有 CAP_DAC_OVERRIDE，
+#     所以读别的 app 的私有数据照样被拒。
+#   * kern 模式把 task->cred 指向我们自己造的一个 cred：uid 0、
+#     满 capability（含 cap_bset，exec 之后还能保住）、SELinux 用 kernel sid
+#     -> 预期 uid=0 / u:r:kernel:s0 / CapEff=0x1ffffffffff。
+#   * 本机 BTF 逐字节核过：struct cred 布局、struct task_security_struct
+#     （size 0x18，sid 在 +4，六个成员全是 u32，没有指针）；
+#     init_user_ns / root_user / init_ucounts / init_groups / selinux_state
+#     在本机 kallsyms 里逐个对上 timer.conf。
+#   * 顺序：SELinux permissive -> vr 反 root 绕过 -> 换 fake cred -> 唤醒。
+#   * 两个 mode-0 写（SELinux / vr）在 v19 上已经在这台平板上验证过安全。
+#
+# v19 = v18 + 修掉 fd 泄漏（v18 真正卡住的地方）+ 缩短 uid-0 窗口
+# v19.1 = v19 + step/proof 文件建完再 chmod 0666（open 的 mode 会被 umask
+#   削成 0644，uid 0 且无 CAP_DAC_OVERRIDE 的子进程写不进去）
+#   * pool_fill() 只记 g_pool_n，pool_reset() 却按 g_pool_a_n/g_pool_b_n 关闭，
+#     那两个计数从来没被写过 -> 每轮 plant 泄漏 4096 个 socket fd -> 第四轮
+#     撞上 RLIMIT_NOFILE，socketpair 报 EMFILE，run 卡在 'no spray sockets'
+#   * run_plant() 每轮还漏 3 个 pipe fd（ready_p[0]/ack_p[1]/tid_p[0]）
+#   * 现在每轮 plant 结束都把 pipe 和 socket 收干净，fd 数恒定
+#   * 启动时打印 nofile 上限和当前 fd 数，日志里每轮都报 '[i] spray pool ...'
+#   * 子进程拿到 uid 0 之后不再做多余的 syscall：去掉 prctl / getresuid /
+#     自己写 proof，proof 改由 root shell 写，唤醒后只剩审批 + execve
+#   * child_step.txt / root_proof.txt 预建为 0666：cred 清零后子进程是
+#     uid 0 且一个 capability 都没有，没有 DAC_OVERRIDE 就写不了别人的文件
+#   * 保留 v18 的 vr 反 root 绕过（清空 __tracepoint_sys_exit.funcs）
+#   * 附带 freezer16（root 收尾：迁 cgroup + 释放 + 冻结）
+#
+# 只需要平板上的 Termux + adb（无线调试连自己）。
+
+set -u
+
+BIN=timer_vivo20
+FRZ=freezer16
+MD5=63a11423bc679267b205604032736158
+FRZ_MD5=4e2e40077a13d45feb55bd312f4ded0f
+URL=https://raw.githubusercontent.com/GSvegetable/TimerRoot-vivo/main/ipa2453/timer_vivo20
+URL2=https://cdn.jsdelivr.net/gh/GSvegetable/TimerRoot-vivo@main/ipa2453/timer_vivo20
+FRZ_URL=https://raw.githubusercontent.com/GSvegetable/TimerRoot-vivo/main/ipa2453/freezer16
+FRZ_URL2=https://cdn.jsdelivr.net/gh/GSvegetable/TimerRoot-vivo@main/ipa2453/freezer16
+D=/data/local/tmp
+CONF=$D/timer.conf
+LOG=$D/timer_last.log
+PROOF=$D/root_proof.txt
+STEP=$D/child_step.txt
+FLOG=$D/freezer.log
+HERE="$(cd "$(dirname "$0")" && pwd)"
+LOCAL_LOG=$HERE/timer_last.log
+CMD="$D/$BIN --conf $CONF kern"
+
+say()  { printf '\n=== %s ===\n' "$*"; }
+die()  { printf '[!] %s\n' "$*"; exit 1; }
+
+# Download and check the md5 after every attempt: raw.githubusercontent
+# sometimes answers 200 with an empty body, so a 'curl || curl' chain
+# would happily accept the broken mirror.
+fetch_verified() {
+    _out=$1; _want=$2; shift 2
+    for _u in "$@"; do
+        for _i in 1 2 3; do
+            curl -L --max-time 180 --retry 2 -o "$_out" "$_u" >/dev/null 2>&1
+            if [ -f "$_out" ] && [ "$(md5sum "$_out" | cut -d' ' -f1)" = "$_want" ]; then
+                return 0
+            fi
+            sleep 2
+        done
+    done
+    return 1
+}
+
+ADDR=""
+save_addr() { ADDR=$(adb devices | awk '$2=="device" && $1 ~ /:/ {print $1; exit}'); }
+reconnect() {
+    i=0
+    while [ $i -lt 60 ]; do
+        [ "$(adb get-state 2>/dev/null)" = "device" ] && return 0
+        [ -n "$ADDR" ] && adb connect "$ADDR" >/dev/null 2>&1
+        sleep 2
+        i=$((($i + 1)))
+    done
+    return 1
+}
+
+case "${1:-}" in
+  run)
+    say "直接跑（非交互也行的原因：父进程自己建 pty 并中继）"
+    adb start-server >/dev/null 2>&1
+    save_addr
+    [ -n "$ADDR" ] && adb connect "$ADDR" >/dev/null 2>&1
+    reconnect || die "adb 连不上：无线调试端口可能变了，重新配对一次再跑"
+    adb shell "rm -f $LOG $PROOF $STEP" >/dev/null 2>&1
+    echo "    设备端执行：$CMD"
+    echo "    拿到 # 提示符就是 root；敲 exit 收工。"
+    echo "    想要满 capability 请用 kern 模式：$D/$BIN --conf $CONF kern"
+    adb shell "$CMD"
+    say "取日志"
+    rm -f "$LOCAL_LOG"
+    adb pull "$LOG" "$LOCAL_LOG" >/dev/null 2>&1
+    tail -30 "$LOCAL_LOG" 2>/dev/null
+    exit 0
+    ;;
+  collect)
+    say "取日志"
+    rm -f "$LOCAL_LOG"
+    adb pull "$LOG" "$LOCAL_LOG" >/dev/null 2>&1
+    echo "--- proof ---"; adb shell "cat $PROOF 2>/dev/null" | sed 's/^/    /'
+    echo "--- step  ---"; adb shell "cat $STEP 2>/dev/null" | sed 's/^/    /'
+    if [ ! -s "$LOCAL_LOG" ]; then
+        echo "[!] 设备上没有日志：利用进程根本没启动（不是失败了，是没跑）"
+        exit 1
+    fi
+    echo "--- log tail ---"; tail -40 "$LOCAL_LOG"
+    echo
+    if grep -q 'ROOT_SHELL_OK' "$LOCAL_LOG" 2>/dev/null || grep -q 'child confirmed uid=0' "$LOCAL_LOG"; then
+        echo "[成功] root shell 已经起来了"
+    elif grep -q 'uid/gid block zeroed' "$LOCAL_LOG"; then
+        echo "[半程] cred 已清零但握手没走完：把 timer_last.log 全文发我"
+    elif grep -q 'recs=0' "$LOCAL_LOG"; then
+        echo "[仍卡在泄漏] 把 timer_last.log 全文发我"
+    else
+        echo "[待判读] 把 timer_last.log 全文发我"
+    fi
+    exit 0
+    ;;
+  shell)
+    say "交互式 adb shell（一次性下发命令）"
+    adb start-server >/dev/null 2>&1
+    save_addr
+    [ -n "$ADDR" ] && adb connect "$ADDR" >/dev/null 2>&1
+    reconnect || die "adb 连不上：无线调试端口可能变了，重新配对一次再跑"
+    echo "    设备端执行：$CMD"
+    echo "    退出 root shell 后按 Ctrl-D 结束这次 adb shell。"
+    trap 'stty echo 2>/dev/null' EXIT INT TERM
+    stty -echo 2>/dev/null || true
+    { printf '%s\n' "$CMD"; cat; } | adb shell -t
+    stty echo 2>/dev/null || true
+    trap - EXIT INT TERM
+    exit 0
+    ;;
+esac
+
+say "1/6  adb 连接"
+adb start-server >/dev/null 2>&1
+save_addr
+[ -n "$ADDR" ] && adb connect "$ADDR" >/dev/null 2>&1
+reconnect || die "adb 连不上：无线调试端口可能变了，重新配对一次再跑"
+echo "    adb device = $ADDR"
+
+if [ "${QUICK:-0}" != "1" ]; then
+    say "2/6  写入 conf"
+    [ -f "$HERE/timer.conf" ] || die "缺 timer.conf"
+    adb push "$HERE/timer.conf" "$CONF" >/dev/null || die "推 conf 失败"
+    echo "    已推送 timer.conf"
+
+    say "3/6  下载并校验 $BIN"
+    if [ ! -f "$HERE/$BIN" ] || [ "$(md5sum "$HERE/$BIN" | cut -d' ' -f1)" != "$MD5" ]; then
+        fetch_verified "$HERE/$BIN" "$MD5" "$URL" "$URL2" || die "下载失败（md5 不匹配）"
+    fi
+    [ "$(md5sum "$HERE/$BIN" | cut -d' ' -f1)" = "$MD5" ] || die "本地 md5 不对，别跑"
+    echo "    本地 md5 = $MD5"
+    if [ ! -f "$HERE/$FRZ" ] || [ "$(md5sum "$HERE/$FRZ" | cut -d' ' -f1)" != "$FRZ_MD5" ]; then
+        fetch_verified "$HERE/$FRZ" "$FRZ_MD5" "$FRZ_URL" "$FRZ_URL2" || echo "    (freezer16 下载失败，不影响主链)"
+    fi
+
+    say "4/6  推送并核对设备端 md5"
+    adb push "$HERE/$BIN" "$D/$BIN" >/dev/null || die "推二进制失败"
+    adb shell chmod 755 "$D/$BIN"
+    [ -f "$HERE/$FRZ" ] && { adb push "$HERE/$FRZ" "$D/$FRZ" >/dev/null 2>&1; adb shell chmod 755 "$D/$FRZ" 2>/dev/null; }
+    DMD5=$(adb shell "md5sum $D/$BIN" | awk '{print $1}' | tr -d '\r')
+    echo "    设备端 md5 = $DMD5"
+    [ "$DMD5" = "$MD5" ] || die "设备端二进制不对（$DMD5），别跑"
+
+    say "5/6  只读自检（会写满 timer_last.log，正式跑之前会再清一次）"
+    adb shell "$D/$BIN" --conf "$CONF" selfcheck 2>&1 | tail -12
+else
+    say "2-5/6  QUICK=1：跳过下载、自检"
+    adb shell chmod 755 "$D/$BIN"
+    DMD5=$(adb shell "md5sum $D/$BIN" | awk '{print $1}' | tr -d '\r')
+    echo "    设备端 md5 = $DMD5"
+    [ "$DMD5" = "$MD5" ] || die "设备端二进制不对（$DMD5），别跑"
+fi
+
+if [ "${REBOOT:-0}" = "1" ]; then
+    say "6/6  重启后再跑"
+    adb reboot
+    sleep 20
+    reconnect || die "重启后 adb 没回来（无线调试端口可能变了）：先重新配对，再 REBOOT=0 跑"
+    echo "    adb 已重连：$ADDR"
+else
+    say "6/6  清掉旧日志"
+    adb shell "rm -f $LOG $PROOF $STEP $FLOG" >/dev/null 2>&1
+fi
+
+cat <<EOF
+
+----------------------------------------------------------------
+建议先重启一次（清掉上一轮 park 的父进程和僵尸）：
+
+    adb reboot && sleep 30 && bash go_root20.sh
+
+下一步（必须交互式，否则拿不到 root 提示符）：
+
+  1) 打开交互式 adb shell：
+         adb shell
+  2) 在设备 shell 里执行：
+         $CMD
+
+  看到 '#' 就是 root（敲 id 确认 uid=0(root)）。
+  用完 exit 退出 root shell；如果日志提示 park 了就别 kill 它，
+  直接重启平板清干净即可。
+
+  想要 root 收尾（释放内存 + 冻结残留进程，需要 root）：
+         $D/$FRZ 15000
+  日志：$FLOG
+----------------------------------------------------------------
+
+EOF
