@@ -4603,8 +4603,9 @@ static void child_note(const char *tag)
          * not be allowed to open the step file at all.  The log
          * descriptor is already open, so the note goes there too.
          */
-        logf("[child-step] %s uid=%d euid=%d (step file unavailable)\n",
-             tag, (int)syscall(SYS_getuid), (int)syscall(SYS_geteuid));
+        logf("[child-step] %s uid=%d euid=%d (step file unavailable errno=%d)\n",
+             tag, (int)syscall(SYS_getuid), (int)syscall(SYS_geteuid),
+             errno);
         return;
     }
     (void)write(fd, buf, (size_t)n);
@@ -5223,6 +5224,17 @@ static void prepare_step_files(void)
             close(fd);
         else
             logf("[!] cannot create %s errno=%d\n", paths[i], errno);
+        /*
+         * v19.1: the mode passed to open() is masked by the umask, so
+         * 0666 turned into 0644 and the zeroed child - uid 0 with an
+         * empty capability set and therefore no CAP_DAC_OVERRIDE -
+         * could not write the files it is supposed to leave notes in.
+         * chmod is not affected by the umask.
+         */
+        if (chmod(paths[i], 0666))
+            logf("[!] chmod 0666 %s failed errno=%d\n", paths[i], errno);
+        else
+            logf("[+] %s is 0666\n", paths[i]);
     }
 }
 

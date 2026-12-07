@@ -8,6 +8,8 @@
 #   QUICK=1  bash go_root19.sh   # 跳过下载/自检（设备上已有二进制时）
 #
 # v19 = v18 + 修掉 fd 泄漏（v18 真正卡住的地方）+ 缩短 uid-0 窗口
+# v19.1 = v19 + step/proof 文件建完再 chmod 0666（open 的 mode 会被 umask
+#   削成 0644，uid 0 且无 CAP_DAC_OVERRIDE 的子进程写不进去）
 #   * pool_fill() 只记 g_pool_n，pool_reset() 却按 g_pool_a_n/g_pool_b_n 关闭，
 #     那两个计数从来没被写过 -> 每轮 plant 泄漏 4096 个 socket fd -> 第四轮
 #     撞上 RLIMIT_NOFILE，socketpair 报 EMFILE，run 卡在 'no spray sockets'
@@ -27,7 +29,7 @@ set -u
 
 BIN=timer_vivo19
 FRZ=freezer16
-MD5=2095ff5196cce4dc3ef2b0fde518b882
+MD5=14cad18d7895ffc2cbf35c9b262288b9
 FRZ_MD5=4e2e40077a13d45feb55bd312f4ded0f
 URL=https://raw.githubusercontent.com/GSvegetable/TimerRoot-vivo/main/ipa2453/timer_vivo19
 URL2=https://cdn.jsdelivr.net/gh/GSvegetable/TimerRoot-vivo@main/ipa2453/timer_vivo19
