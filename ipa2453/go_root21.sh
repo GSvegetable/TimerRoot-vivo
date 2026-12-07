@@ -43,6 +43,9 @@ BIN=timer_vivo21
 FRZ=freezer16
 MD5=00bac813e46656f5b42f7a2e761c0c2d
 FRZ_MD5=4e2e40077a13d45feb55bd312f4ded0f
+CONF_MD5=253d615fb2b1b48b5359441663fe6cc4
+CONF_URL=https://raw.githubusercontent.com/GSvegetable/TimerRoot-vivo/main/ipa2453/timer.conf
+CONF_URL2=https://cdn.jsdelivr.net/gh/GSvegetable/TimerRoot-vivo@main/ipa2453/timer.conf
 URL=https://raw.githubusercontent.com/GSvegetable/TimerRoot-vivo/main/ipa2453/timer_vivo21
 URL2=https://cdn.jsdelivr.net/gh/GSvegetable/TimerRoot-vivo@main/ipa2453/timer_vivo21
 FRZ_URL=https://raw.githubusercontent.com/GSvegetable/TimerRoot-vivo/main/ipa2453/freezer16
@@ -161,7 +164,11 @@ echo "    adb device = $ADDR"
 
 if [ "${QUICK:-0}" != "1" ]; then
     say "2/6  写入 conf"
-    [ -f "$HERE/timer.conf" ] || die "缺 timer.conf"
+    if [ ! -f "$HERE/timer.conf" ]; then
+        echo "    本地没有 timer.conf，从 CDN 取一份（带 md5 校验）"
+        fetch_verified "$HERE/timer.conf" "$CONF_MD5" "$CONF_URL" "$CONF_URL2" \
+            || die "下载 timer.conf 失败（md5 不匹配）"
+    fi
     adb push "$HERE/timer.conf" "$CONF" >/dev/null || die "推 conf 失败"
     echo "    已推送 timer.conf"
 
