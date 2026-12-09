@@ -46,6 +46,11 @@
 #
 # ---------------------------------------------------------------------
 # 只需要平板上的 Termux + adb（无线调试连自己）。
+#
+# 下载源有三个，逐个试，每个都带 md5 校验：
+#   raw.githubusercontent（钉 commit） -> jsdelivr（钉 commit） -> Release 资产
+# jsdelivr 对新提交会算整个仓库的包体积，仓库攒到 50MB 以后二进制就走不通
+# 了，所以 Release 资产是必需的兜底，不是可选项。
 set -u
 
 BIN=timer_vivo26
@@ -56,12 +61,16 @@ CONF_MD5=253d615fb2b1b48b5359441663fe6cc4
 SHA=9e006c90e3de7d6afd5e1d84c309c360df4453d2
 BASE=https://cdn.jsdelivr.net/gh/GSvegetable/TimerRoot-vivo$SHA/ipa2453
 RAWBASE=https://raw.githubusercontent.com/GSvegetable/TimerRoot-vivo/$SHA/ipa2453
+REL=https://github.com/GSvegetable/TimerRoot-vivo/releases/download/v26
 URL=$RAWBASE/$BIN
 URL2=$BASE/$BIN
+URL3=$REL/$BIN
 CONF_URL=$RAWBASE/timer.conf
 CONF_URL2=$BASE/timer.conf
+CONF_URL3=$REL/timer.conf
 FRZ_URL=$RAWBASE/$FRZ
 FRZ_URL2=$BASE/$FRZ
+FRZ_URL3=$REL/$FRZ
 D=/data/local/tmp
 CONF=$D/timer.conf
 LOG=$D/timer_last.log
@@ -190,7 +199,7 @@ if [ "${QUICK:-0}" != "1" ]; then
     say "2/6  写入 conf"
     if [ ! -f "$HERE/timer.conf" ]; then
         echo "    本地没有 timer.conf，从 CDN 取一份（带 md5 校验）"
-        fetch_verified "$HERE/timer.conf" "$CONF_MD5" "$CONF_URL" "$CONF_URL2" \
+        fetch_verified "$HERE/timer.conf" "$CONF_MD5" "$CONF_URL" "$CONF_URL2" "$CONF_URL3" \
             || die "下载 timer.conf 失败（md5 不匹配）"
     fi
     adb push "$HERE/timer.conf" "$CONF" >/dev/null || die "推 conf 失败"
@@ -198,12 +207,12 @@ if [ "${QUICK:-0}" != "1" ]; then
 
     say "3/6  下载并校验 $BIN"
     if [ ! -f "$HERE/$BIN" ] || [ "$(md5sum "$HERE/$BIN" | cut -d' ' -f1)" != "$MD5" ]; then
-        fetch_verified "$HERE/$BIN" "$MD5" "$URL" "$URL2" || die "下载失败（md5 不匹配）"
+        fetch_verified "$HERE/$BIN" "$MD5" "$URL" "$URL2" "$URL3" || die "下载失败（md5 不匹配）"
     fi
     [ "$(md5sum "$HERE/$BIN" | cut -d' ' -f1)" = "$MD5" ] || die "本地 md5 不对，别跑"
     echo "    本地 md5 = $MD5"
     if [ ! -f "$HERE/$FRZ" ] || [ "$(md5sum "$HERE/$FRZ" | cut -d' ' -f1)" != "$FRZ_MD5" ]; then
-        fetch_verified "$HERE/$FRZ" "$FRZ_MD5" "$FRZ_URL" "$FRZ_URL2" || echo "    (freezer16 下载失败，不影响主链)"
+        fetch_verified "$HERE/$FRZ" "$FRZ_MD5" "$FRZ_URL" "$FRZ_URL2" "$FRZ_URL3" || echo "    (freezer16 下载失败，不影响主链)"
     fi
 
     say "4/6  推送并核对设备端 md5"
