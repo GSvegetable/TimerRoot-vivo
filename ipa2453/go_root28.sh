@@ -151,6 +151,10 @@ CMDS
     done
     adb shell "ls -l $D/ | head -30" 2>&1
     ;;
-  push|*)
+  push)
+    ;;
+  *)
+    say "kernel profile（确认内核匹配）"
+    adb shell "$D/$BIN build"
     ;;
 esac
