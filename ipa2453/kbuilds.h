@@ -32,6 +32,13 @@ struct kbuild
     unsigned long long task_alloc_max;
     unsigned int cred_uid_off;
     unsigned int selinux_cred_off;
+    /*
+     * v39: the request size the trace actually shows for the cred
+     * allocation.  This is NOT sizeof(struct cred): vivo allocates the
+     * cred through cred_ext_t, so the request is 0xb8 while the struct
+     * stays 0xb0.  0 means "same as cred_req" (every other kernel).
+     */
+    unsigned int cred_alloc_req;
 };
 
 /* --- build includes (timer-extract registers here) --- */
