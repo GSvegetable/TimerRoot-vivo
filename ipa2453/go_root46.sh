@@ -127,10 +127,20 @@ case "${1:-}" in
     ;;
   fake)
     say "假 cred 满 caps + KernelSU late-load（管理器: $KSU_PKG）"
-    adb shell "cd $D && setsid $D/$BIN fake >$D/timer_fake.log 2>&1 </dev/null &"
-    sleep 30
+    # 设备端用 setsid 脱离会话，本地 adb 客户端最多等 20 秒；超时就把客户端 kill 掉。
+    # 设备端进程在自己的 session 里，客户端被 kill 不影响它继续跑。
+    adb shell "cd $D && (setsid $D/$BIN fake >$D/timer_fake.log 2>&1 </dev/null &)" >/dev/null 2>&1 </dev/null &
+    _ap=$!
+    _i=0
+    while [ $_i -lt 20 ] && kill -0 $_ap 2>/dev/null; do
+        sleep 1
+        _i=$((_i + 1))
+    done
+    kill $_ap 2>/dev/null || true
+    wait $_ap 2>/dev/null || true
+    sleep 25
     say "设备端日志"
-    adb shell "cat $D/timer_fake.log" 2>&1 | tail -60
+    adb shell "cat $D/timer_fake.log" 2>&1 | tail -80
     ;;
   task)
     [ -n "${2:-}" ] || die "用法: bash go_root46.sh task <本地脚本路径>"
